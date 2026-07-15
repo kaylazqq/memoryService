@@ -29,6 +29,100 @@ _STOP_TERMS = {
     "进行",
 }
 
+_LOW_INFORMATION_PHRASES = {
+    "什么",
+    "有什么",
+    "有什么区别",
+    "有什么不同",
+    "怎么",
+    "怎么样",
+    "如何",
+    "区别",
+    "不同",
+    "帮忙",
+    "一下",
+    "做个",
+    "做一个",
+    "表格",
+    "请问",
+    "告诉我",
+    "看看",
+    "这个",
+    "这些",
+    "那些",
+    "当前",
+    "现在",
+    "上面",
+    "前面",
+    "基于",
+    "直接",
+}
+
+
+def _low_information_terms() -> set[str]:
+    terms = set(_LOW_INFORMATION_PHRASES)
+    for phrase in _LOW_INFORMATION_PHRASES:
+        for size in (3, 2):
+            for index in range(max(len(phrase) - size + 1, 0)):
+                terms.add(phrase[index : index + size])
+    return terms
+
+
+_LOW_INFORMATION_TERMS = _low_information_terms()
+
+_LOW_INFORMATION_CONNECTORS = {
+    "请",
+    "帮",
+    "做",
+    "给",
+    "问",
+    "看",
+    "说",
+    "弄",
+    "个",
+    "下",
+    "我",
+    "你",
+    "表",
+    "格",
+}
+_LOW_INFORMATION_CONNECTORS.update(
+    character
+    for phrase in (*_STOP_TERMS, *_LOW_INFORMATION_PHRASES)
+    if _CJK_RUN_RE.fullmatch(phrase)
+    for character in phrase
+)
+
+
+def _is_low_information_sequence(value: str) -> bool:
+    if value in _LOW_INFORMATION_TERMS or value in _STOP_TERMS:
+        return True
+    units = (*_LOW_INFORMATION_PHRASES, *_LOW_INFORMATION_CONNECTORS)
+    reachable = [False] * (len(value) + 1)
+    reachable[0] = True
+    for start in range(len(value)):
+        if not reachable[start]:
+            continue
+        for unit in units:
+            if value.startswith(unit, start):
+                reachable[start + len(unit)] = True
+    return reachable[-1]
+
+
+def search_term_weight(term: str) -> float:
+    value = (term or "").strip().lower()
+    if not value or _is_low_information_sequence(value):
+        return 0.0
+    if _CJK_RUN_RE.fullmatch(value):
+        if len(value) >= 4:
+            return 4.0
+        if len(value) == 3:
+            return 3.0
+        return 2.0
+    if _ASCII_TERM_RE.fullmatch(value):
+        return 3.0
+    return 1.0
+
 
 def extract_search_terms(text: str, *, max_terms: int = 64) -> list[str]:
     """Extract deterministic FTS terms without an embedding or language model."""
@@ -41,7 +135,7 @@ def extract_search_terms(text: str, *, max_terms: int = 64) -> list[str]:
 
     def add(term: str) -> None:
         value = term.strip("._/:@+-")
-        if len(value) < 2 or value in _STOP_TERMS or value in seen:
+        if len(value) < 2 or search_term_weight(value) <= 0 or value in seen:
             return
         seen.add(value)
         terms.append(value)

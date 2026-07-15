@@ -5,7 +5,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 
-from .message_search import estimate_tokens, extract_search_terms
+from .message_search import estimate_tokens, extract_search_terms, search_term_weight
 from .models import RecentWindow, RecalledMessageSpan, RetrievedMessage
 from .session_store import RecentMessage, SessionStore
 
@@ -19,6 +19,8 @@ class MessageRetrievalPolicy:
     candidate_limit: int = 48
     neighbor_before: int = 1
     neighbor_after: int = 2
+    minimum_weighted_coverage: float = 0.01
+    minimum_matched_weight: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -85,7 +87,24 @@ def retrieve_message_context(
     spans: list[RecalledMessageSpan] = []
     span_message_ids: set[str] = set()
     recalled_tokens = 0
+    query_weight = sum(search_term_weight(term) for term in terms)
+    rejected_candidate_count = 0
     for rank, (anchor, fts_rank, matched_terms) in enumerate(candidates, start=1):
+        matched_weight = sum(search_term_weight(term) for term in matched_terms)
+        weighted_coverage = matched_weight / max(query_weight, 1.0)
+        adaptive_minimum_weight = min(
+            5.0,
+            max(
+                selected_policy.minimum_matched_weight,
+                query_weight * selected_policy.minimum_weighted_coverage,
+            ),
+        )
+        if (
+            matched_weight < adaptive_minimum_weight
+            or weighted_coverage < selected_policy.minimum_weighted_coverage
+        ):
+            rejected_candidate_count += 1
+            continue
         neighbors = store.message_neighbors(
             channel_id=channel_id,
             anchor_seq=anchor.seq,
@@ -126,8 +145,14 @@ def retrieve_message_context(
         if not rows:
             continue
 
-        coverage = len(matched_terms) / max(len(terms), 1)
-        score = round(0.55 / rank + 0.35 * coverage + 0.10 / (1.0 + max(-fts_rank, 0.0)), 6)
+        rank_component = 1.0 / rank
+        specificity = min(matched_weight / max(len(matched_terms) * 4.0, 1.0), 1.0)
+        score = round(
+            0.65 * weighted_coverage
+            + 0.25 * specificity
+            + 0.10 * rank_component,
+            6,
+        )
         messages = [_to_retrieved_message(row) for row in rows]
         if overlapping_span is not None:
             merged_messages = [*overlapping_span.messages, *messages]
@@ -174,6 +199,7 @@ def retrieve_message_context(
             "message_retrieval_scope": scope_type,
             "message_retrieval_query_term_count": len(terms),
             "message_retrieval_candidate_count": len(candidates),
+            "message_retrieval_rejected_candidate_count": rejected_candidate_count,
             "message_retrieval_recalled_span_count": len(spans),
             "message_retrieval_elapsed_ms": elapsed_ms,
             "message_retrieval_fts_available": store.fts_available,

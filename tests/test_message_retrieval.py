@@ -201,3 +201,124 @@ def test_long_chinese_query_keeps_terms_from_late_clauses() -> None:
 
     assert any("事故" in term or "复盘" in term for term in terms)
     assert any("时间" in term or "根因" in term for term in terms)
+
+
+def test_generic_question_words_do_not_recall_unrelated_history(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "messages.sqlite3")
+    _add(store, seq_id="old-schedule", content="我今晚有什么事情")
+    _add(store, seq_id="old-color", content="我喜欢什么颜色")
+    _add(store, seq_id="old-generic-task", content="请帮忙做个表格")
+    _add(store, seq_id="recent-project", content="大家注意我们要做电子屏项目")
+    _add(store, seq_id="recent-question", content="当前市面 top 3 的电子屏厂商是哪几个")
+    _add(
+        store,
+        seq_id="recent-answer",
+        content="三家厂商是三星电子、LG Display 和京东方",
+    )
+    _add(
+        store,
+        seq_id="current",
+        content="这三家电子屏厂商在市场占有率上有什么区别，帮忙做个表格",
+    )
+
+    result = retrieve_message_context(
+        store,
+        channel_id="channel-1",
+        current_message_id="current",
+        current_content="这三家电子屏厂商在市场占有率上有什么区别，帮忙做个表格",
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+
+    assert [item.message_id for item in result.recent_window.messages] == [
+        "recent-project",
+        "recent-question",
+        "recent-answer",
+    ]
+    assert result.recalled_message_spans == []
+    assert result.diagnostics["message_retrieval_rejected_candidate_count"] >= 0
+
+
+def test_combined_generic_helper_phrase_produces_no_search_terms() -> None:
+    assert extract_search_terms("请帮忙做个表格") == []
+
+
+def test_low_information_substring_does_not_remove_disagreement() -> None:
+    terms = extract_search_terms("我不同意这个方案")
+    assert "不同意" in terms
+
+
+def test_specific_electronic_display_history_is_still_recalled(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "messages.sqlite3")
+    _add(
+        store,
+        seq_id="old-market-share",
+        content="电子屏厂商市场占有率资料：三星第一，京东方第二，LG Display第三",
+    )
+    for index in range(6):
+        _add(store, seq_id=f"recent-{index}", content=f"普通群聊消息 {index}")
+    _add(
+        store,
+        seq_id="current",
+        content="这三家电子屏厂商在市场占有率上有什么区别，帮忙做个表格",
+    )
+
+    result = retrieve_message_context(
+        store,
+        channel_id="channel-1",
+        current_message_id="current",
+        current_content="这三家电子屏厂商在市场占有率上有什么区别，帮忙做个表格",
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+
+    recalled_ids = {
+        item.message_id
+        for span in result.recalled_message_spans
+        for item in span.messages
+    }
+    assert "old-market-share" in recalled_ids
+
+
+def test_numeric_identifier_exact_match_is_recalled(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "messages.sqlite3")
+    _add(store, seq_id="old-port", content="蓝区服务监听端口是 9000")
+    for index in range(6):
+        _add(store, seq_id=f"recent-{index}", content=f"普通群聊消息 {index}")
+    _add(store, seq_id="current", content="9000")
+
+    result = retrieve_message_context(
+        store,
+        channel_id="channel-1",
+        current_message_id="current",
+        current_content="9000",
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+
+    recalled_ids = {
+        item.message_id
+        for span in result.recalled_message_spans
+        for item in span.messages
+    }
+    assert "old-port" in recalled_ids
+
+
+def test_disagreement_history_is_recalled(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "messages.sqlite3")
+    _add(store, seq_id="old-disagreement", content="我不同意这个部署方案")
+    for index in range(6):
+        _add(store, seq_id=f"recent-{index}", content=f"普通群聊消息 {index}")
+    _add(store, seq_id="current", content="他为什么不同意这个部署方案")
+
+    result = retrieve_message_context(
+        store,
+        channel_id="channel-1",
+        current_message_id="current",
+        current_content="他为什么不同意这个部署方案",
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+
+    recalled_ids = {
+        item.message_id
+        for span in result.recalled_message_spans
+        for item in span.messages
+    }
+    assert "old-disagreement" in recalled_ids

@@ -57,6 +57,7 @@ def main() -> int:
                     span_limit=args.span_limit,
                 )
             )
+        guardrails = _evaluate_guardrails(Path(temp_dir))
 
     latencies = [item["latency_ms"] for item in results]
     summary = {
@@ -84,8 +85,12 @@ def main() -> int:
             "new_request_fields_passed": False,
             "retrieval_model": "deterministic_fts5_no_llm_no_embedding",
         },
+        "guardrail_case_count": len(guardrails),
+        "guardrail_passed_case_count": sum(
+            1 for item in guardrails if item["passed"]
+        ),
     }
-    report = {"summary": summary, "cases": results}
+    report = {"summary": summary, "cases": results, "guardrails": guardrails}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(report, ensure_ascii=False, indent=2),
@@ -93,7 +98,163 @@ def main() -> int:
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     print(f"report={args.output.resolve()}")
-    return 0 if summary["passed_case_count"] == summary["case_count"] else 1
+    return 0 if (
+        summary["passed_case_count"] == summary["case_count"]
+        and summary["guardrail_passed_case_count"] == summary["guardrail_case_count"]
+    ) else 1
+
+
+def _evaluate_guardrails(temp_dir: Path) -> list[dict[str, Any]]:
+    query = "这三家电子屏厂商在市场占有率上有什么区别，帮忙做个表格"
+    results: list[dict[str, Any]] = []
+
+    negative_store = SessionStore(temp_dir / "guardrail-negative.sqlite3")
+    negative_messages = [
+        ("old-schedule", "我今晚有什么事情"),
+        ("old-color", "我喜欢什么颜色"),
+        ("old-generic-task", "请帮忙做个表格"),
+        ("recent-project", "大家注意我们要做电子屏项目"),
+        ("recent-question", "当前市面 top 3 的电子屏厂商是哪几个"),
+        ("recent-answer", "三家厂商是三星电子、LG Display 和京东方"),
+        ("current", query),
+    ]
+    _seed_guardrail_messages(negative_store, negative_messages)
+    negative_result = retrieve_message_context(
+        negative_store,
+        channel_id="guardrail-channel",
+        current_message_id="current",
+        current_content=query,
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+    results.append(
+        {
+            "case_id": "reject_generic_question_history",
+            "expected_recalled_message_ids": [],
+            "actual_recalled_message_ids": sorted(
+                {
+                    message.message_id
+                    for span in negative_result.recalled_message_spans
+                    for message in span.messages
+                }
+            ),
+            "passed": not negative_result.recalled_message_spans,
+            "diagnostics": negative_result.diagnostics,
+        }
+    )
+
+    positive_store = SessionStore(temp_dir / "guardrail-positive.sqlite3")
+    positive_messages = [
+        ("market-overview", "电子屏厂商市场占有率资料包含三星、京东方和LG Display"),
+        ("market-samsung", "三星电子显示面板全球市场占有率排名领先"),
+        ("market-boe", "京东方和LG Display的面板出货量及市场份额需要对比"),
+        *[(f"noise-{index}", f"普通群聊消息 {index}") for index in range(6)],
+        ("current", query),
+    ]
+    _seed_guardrail_messages(positive_store, positive_messages)
+    positive_result = retrieve_message_context(
+        positive_store,
+        channel_id="guardrail-channel",
+        current_message_id="current",
+        current_content=query,
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+    positive_ids = {
+        message.message_id
+        for span in positive_result.recalled_message_spans
+        for message in span.messages
+    }
+    expected_positive_ids = {"market-overview", "market-samsung", "market-boe"}
+    results.append(
+        {
+            "case_id": "keep_specific_market_share_history",
+            "expected_recalled_message_ids": sorted(expected_positive_ids),
+            "actual_recalled_message_ids": sorted(positive_ids),
+            "evidence_recall": _ratio(
+                len(positive_ids & expected_positive_ids),
+                len(expected_positive_ids),
+            ),
+            "passed": expected_positive_ids.issubset(positive_ids),
+            "diagnostics": positive_result.diagnostics,
+        }
+    )
+
+    numeric_store = SessionStore(temp_dir / "guardrail-numeric.sqlite3")
+    numeric_messages = [
+        ("port-config", "蓝区服务监听端口是 9000"),
+        *[(f"noise-{index}", f"普通群聊消息 {index}") for index in range(6)],
+        ("current", "9000"),
+    ]
+    _seed_guardrail_messages(numeric_store, numeric_messages)
+    numeric_result = retrieve_message_context(
+        numeric_store,
+        channel_id="guardrail-channel",
+        current_message_id="current",
+        current_content="9000",
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+    numeric_ids = {
+        message.message_id
+        for span in numeric_result.recalled_message_spans
+        for message in span.messages
+    }
+    results.append(
+        {
+            "case_id": "keep_numeric_identifier_history",
+            "expected_recalled_message_ids": ["port-config"],
+            "actual_recalled_message_ids": sorted(numeric_ids),
+            "passed": "port-config" in numeric_ids,
+            "diagnostics": numeric_result.diagnostics,
+        }
+    )
+
+    disagreement_store = SessionStore(temp_dir / "guardrail-disagreement.sqlite3")
+    disagreement_messages = [
+        ("disagreement", "我不同意这个部署方案"),
+        *[(f"noise-{index}", f"普通群聊消息 {index}") for index in range(6)],
+        ("current", "他为什么不同意这个部署方案"),
+    ]
+    _seed_guardrail_messages(disagreement_store, disagreement_messages)
+    disagreement_result = retrieve_message_context(
+        disagreement_store,
+        channel_id="guardrail-channel",
+        current_message_id="current",
+        current_content="他为什么不同意这个部署方案",
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+    disagreement_ids = {
+        message.message_id
+        for span in disagreement_result.recalled_message_spans
+        for message in span.messages
+    }
+    results.append(
+        {
+            "case_id": "preserve_meaningful_embedded_phrase",
+            "expected_recalled_message_ids": ["disagreement"],
+            "actual_recalled_message_ids": sorted(disagreement_ids),
+            "passed": "disagreement" in disagreement_ids,
+            "diagnostics": disagreement_result.diagnostics,
+        }
+    )
+    return results
+
+
+def _seed_guardrail_messages(
+    store: SessionStore,
+    messages: list[tuple[str, str]],
+) -> None:
+    for message_id, content in messages:
+        store.upsert_message(
+            channel_id="guardrail-channel",
+            team_id="guardrail-team",
+            session_id="guardrail-session",
+            message_id=message_id,
+            actor_id="guardrail-user",
+            assistant_id="guardrail-agent",
+            role="user",
+            content=content,
+            message_time="2026-07-15T10:00:00+08:00",
+            meta="{}",
+        )
 
 
 def _evaluate_case(
