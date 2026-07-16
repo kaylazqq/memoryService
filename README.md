@@ -1,6 +1,6 @@
 # memoryService
 
-`memoryService` 是一个独立的上下文微服务，用 AgentArts Memory 替换当前 CGS/本地上下文拼接能力。它不直接耦合 Mattermost、semantic-gateway 或 semantic-schedule，意图识别服务只需要通过 HTTP 调用获取上下文。
+`memoryService` 是独立的记忆存储与检索服务。它保存 IM 原始消息、从 AgentArts Memory 获取长期记忆，并向 semantic-schedule 返回结构化记忆；最终 agent 上下文由 semantic-schedule 组装。
 
 ## 架构
 
@@ -18,10 +18,10 @@ flowchart LR
 
 职责边界：
 
-- `memoryService`：维护 `team_id -> space_id`、`channel_id -> session_id` 映射；写入群聊消息；按“长期记忆 + 最近源消息 + 当前指令”拼接上下文。
+- `memoryService`：维护 `team_id -> space_id`、`channel_id -> session_id` 映射；写入群聊消息；返回长期记忆、连续消息窗口和历史相关消息片段。
 - `AgentArts Memory`：保存 session 消息，并基于 `add_messages` 自动抽取 `semantic`、`summary`、`user_preference`、`episodic` 等长期记忆。
-- `意图识别服务`：调用 `POST /v1/context` 获取上下文，不关心 AgentArts 细节。
-- `semantic-schedule`：后续可消费意图识别结果和上下文，不再承担 CGS 记忆抽取职责。
+- `意图识别服务`：只在需要触发 agent 执行时调用 `POST /v1/context`。
+- `semantic-schedule`：消费结构化记忆，和当前用户指令一起组装最终 agent prompt。
 
 ## 业务流程
 
@@ -47,9 +47,9 @@ sequenceDiagram
     end
     IR->>MS: POST /v1/context(新消息/用户指令)
     MS->>DB: 查找 session_id
-    MS->>AA: list_messages(limit=50)
+    MS->>DB: 检索 recent_window + recalled_message_spans
     MS->>AA: search_memories(query, session)
-    MS-->>IR: 返回拼接后的上下文 JSON
+    MS-->>IR: 返回结构化记忆 JSON
 ```
 
 取上下文时，AgentArts 记忆检索请求严格只使用 `query` 和 `session_id` 两个业务字段，接口入参叫 `session` 时在服务内映射为 AgentArts 的 `session_id`。不同团队使用不同 AgentArts space；如果 `team_id` 找不到对应 `space_id`，当前先走本地 space 解析建立映射，不调用云端 space 管理接口，然后继续直连 AgentArts 的 session/message/memory 接口。默认 `MEMORY_SERVICE_MOCK_SPACE_PREFIX` 是已有 AgentArts space id；如需本地模拟不同团队不同 space，可配置为 `local-space-{team_id}`。
@@ -104,7 +104,7 @@ sequenceDiagram
 }
 ```
 
-返回结构里 `context` 是给意图识别服务直接使用的拼接文本；最近源消息包含 AgentArts 原始消息 `message_id`、作者、agent、时间、原文、channel、team，不依赖业务 `message_id` 映射；同时保留结构化的 `memories`、`recent_messages` 和 `current_message`，便于调试和灰度。
+响应 `schema_version` 为 `2`，只返回 `memories`、`recent_window` 和 `recalled_message_spans` 等结构化记忆。长期记忆项包含 `channel_id`、`team_id`、`author`、`agent`、`time` 及相应 ID；不再返回 `context`、`recent_messages`、`current_message` 或 `diagnostics`。当前用户指令由 semantic-schedule 自己保留并与这些结构化记忆组装，避免把历史内容误当成当前指令。
 
 ## 本地启动
 

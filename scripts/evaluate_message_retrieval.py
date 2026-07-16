@@ -142,6 +142,36 @@ def _evaluate_guardrails(temp_dir: Path) -> list[dict[str, Any]]:
         }
     )
 
+    mention_store = SessionStore(temp_dir / "guardrail-routing-mention.sqlite3")
+    mention_messages = [
+        ("old-agent", "myhermes answered an unrelated request"),
+        *[(f"noise-{index}", f"ordinary message {index}") for index in range(6)],
+        ("current", "@myhermes End-to-end check E2E-V2-20260716-1248"),
+    ]
+    _seed_guardrail_messages(mention_store, mention_messages)
+    mention_result = retrieve_message_context(
+        mention_store,
+        channel_id="guardrail-channel",
+        current_message_id="current",
+        current_content="@myhermes End-to-end check E2E-V2-20260716-1248",
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+    results.append(
+        {
+            "case_id": "ignore_agent_routing_mention",
+            "expected_recalled_message_ids": [],
+            "actual_recalled_message_ids": sorted(
+                {
+                    message.message_id
+                    for span in mention_result.recalled_message_spans
+                    for message in span.messages
+                }
+            ),
+            "passed": not mention_result.recalled_message_spans,
+            "diagnostics": mention_result.diagnostics,
+        }
+    )
+
     positive_store = SessionStore(temp_dir / "guardrail-positive.sqlite3")
     positive_messages = [
         ("market-overview", "电子屏厂商市场占有率资料包含三星、京东方和LG Display"),

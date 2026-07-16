@@ -242,6 +242,34 @@ def test_combined_generic_helper_phrase_produces_no_search_terms() -> None:
     assert extract_search_terms("请帮忙做个表格") == []
 
 
+def test_agent_routing_mention_does_not_become_a_recall_term() -> None:
+    assert "myhermes" not in extract_search_terms(
+        "@myhermes End-to-end check E2E-V2-20260716-1248"
+    )
+
+
+def test_mention_only_similarity_does_not_recall_old_agent_messages(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "messages.sqlite3")
+    _add(store, seq_id="old-agent", content="myhermes answered an unrelated request")
+    for index in range(4):
+        _add(store, seq_id=f"recent-{index}", content=f"ordinary message {index}")
+    _add(
+        store,
+        seq_id="current",
+        content="@myhermes End-to-end check E2E-V2-20260716-1248",
+    )
+
+    result = retrieve_message_context(
+        store,
+        channel_id="channel-1",
+        current_message_id="current",
+        current_content="@myhermes End-to-end check E2E-V2-20260716-1248",
+        policy=MessageRetrievalPolicy(recent_message_limit=3),
+    )
+
+    assert result.recalled_message_spans == []
+
+
 def test_low_information_substring_does_not_remove_disagreement() -> None:
     terms = extract_search_terms("我不同意这个方案")
     assert "不同意" in terms

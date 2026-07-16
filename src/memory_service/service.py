@@ -8,14 +8,14 @@ from concurrent.futures import Executor, Future, ThreadPoolExecutor, wait
 from typing import Any
 
 from .agentarts_client import AgentArtsMemoryClient
-from .context_builder import build_context, current_time_iso, merge_memory_payloads
+from .context_builder import current_time_iso, merge_memory_payloads, normalize_memory_items
 from .message_retrieval import retrieve_message_context
+from .message_search import strip_routing_mentions
 from .models import (
     AddMessagesRequest,
     AddMessagesResponse,
     ContextRequest,
     ContextResponse,
-    CurrentMessage,
     SessionCreateRequest,
     SessionCreateResponse,
 )
@@ -264,21 +264,16 @@ class MemoryDomainService:
             if request.exclude_current_from_recent and request.message_id
             else 0
         )
+        memory_query = strip_routing_mentions(request.content)
         raw_messages, raw_memories, listed_memories = self._load_context_sources(
             channel_id=request.channel_id,
             space_id=space_id,
             session_id=session_id,
-            query=request.content,
+            query=memory_query or "__no_retrieval_terms__",
             recent_limit=source_recent_limit,
         )
         if request.exclude_current_from_recent and request.message_id:
             raw_messages = _exclude_message(raw_messages, request.message_id)
-        raw_memories = merge_memory_payloads(
-            searched=raw_memories,
-            listed=listed_memories,
-            query=request.content,
-            raw_messages=raw_messages,
-        )
         message_retrieval = retrieve_message_context(
             self._store,
             channel_id=request.channel_id,
@@ -287,22 +282,23 @@ class MemoryDomainService:
             thread_id=request.thread_id,
             root_message_id=request.root_message_id,
         )
-        current_message = CurrentMessage(
-            message_id=request.message_id,
-            author=request.user_name or request.user_id,
-            time=request.timestamp.isoformat() if request.timestamp else current_time_iso(),
-            content=request.content,
+        raw_memories = merge_memory_payloads(
+            searched=raw_memories,
+            listed=listed_memories,
+            query=memory_query,
+            raw_messages=raw_messages,
+            relevance_messages=[
+                message.content
+                for message in message_retrieval.recent_window.messages
+            ],
         )
-        context, memories, recent_messages, diagnostics = build_context(
+        memories = normalize_memory_items(
+            raw_memories,
             channel_id=request.channel_id,
             team_id=team_id,
-            session_id=session_id,
             raw_messages=raw_messages,
-            raw_memories=raw_memories,
-            current_message=current_message,
-            recent_limit=request.recent_limit,
         )
-        diagnostics.update(raw_memories.get("diagnostics") or {})
+        diagnostics = dict(raw_memories.get("diagnostics") or {})
         diagnostics.update(message_retrieval.diagnostics)
         long_term_errors = sorted(
             key
@@ -318,6 +314,18 @@ class MemoryDomainService:
                 "long_term_status": "degraded" if long_term_errors else "ok",
                 "long_term_errors": long_term_errors,
             }
+        )
+        logger.info(
+            "context retrieval channel=%s session=%s memories=%d recent=%d recalled=%d "
+            "long_term_status=%s long_term_errors=%s elapsed_ms=%s",
+            request.channel_id,
+            session_id,
+            sum(len(values) for values in memories.values()),
+            message_retrieval.recent_window.message_count,
+            len(message_retrieval.recalled_message_spans),
+            diagnostics["long_term_status"],
+            diagnostics["long_term_errors"],
+            diagnostics.get("message_retrieval_elapsed_ms"),
         )
 
         if request.commit_new_message:
@@ -365,16 +373,10 @@ class MemoryDomainService:
         return ContextResponse(
             channel_id=request.channel_id,
             team_id=team_id,
-            space_id=space_id,
             session_id=session_id,
-            session_status=resolved.status,
-            context=context,
             memories=memories,
-            recent_messages=recent_messages,
-            current_message=current_message,
             recent_window=message_retrieval.recent_window,
             recalled_message_spans=message_retrieval.recalled_message_spans,
-            diagnostics=diagnostics,
         )
 
     def _load_context_sources(

@@ -57,6 +57,9 @@ class FakeClient:
                     "record": {
                         "strategy_type": "semantic",
                         "content": "小畅、智搭、畅搭都是产品候选名",
+                        "actor_id": "user-1",
+                        "assistant_id": "agent-2",
+                        "created_at": "2026-07-10T10:00:00+08:00",
                     }
                 }
             ]
@@ -438,10 +441,14 @@ def test_context_response_does_not_dump_message_ids(tmp_path: Path) -> None:
 
     payload = response.model_dump()
 
-    assert "message_id" not in response.context
-    assert "vote-current" not in response.context
-    assert "message_id" not in payload["current_message"]
-    assert "message_id" not in payload["recent_messages"][0]
+    assert payload["schema_version"] == "2"
+    assert "context" not in payload
+    assert "recent_messages" not in payload
+    assert "current_message" not in payload
+    assert "diagnostics" not in payload
+    assert "vote-current" not in {
+        item["message_id"] for item in payload["recent_window"]["messages"]
+    }
     assert fake.recent_calls == 0
 
 
@@ -478,12 +485,9 @@ def test_context_excludes_current_message_and_reports_provider_sources(tmp_path:
         )
     )
 
-    assert response.recent_messages == []
-    assert response.current_message.author == "Alice"
-    assert response.diagnostics["short_term_provider"] == "memoryservice"
-    assert response.diagnostics["long_term_provider"] == "agentarts"
-    assert response.diagnostics["long_term_status"] == "ok"
-    assert response.diagnostics["long_term_errors"] == []
+    assert response.schema_version == "2"
+    assert response.recent_window.messages == []
+    assert "diagnostics" not in response.model_dump()
 
 
 def test_get_context_loads_remote_memory_sources_in_parallel(tmp_path: Path) -> None:
@@ -533,11 +537,9 @@ def test_get_context_keeps_local_short_term_when_agentarts_reads_timeout(tmp_pat
     elapsed = time.monotonic() - started
 
     assert elapsed < 0.2
-    assert response.recent_messages
-    assert response.diagnostics["short_term_provider"] == "memoryservice"
-    assert response.diagnostics["long_term_status"] == "degraded"
-    assert response.diagnostics["search_memories_error"].startswith("timeout")
-    assert response.diagnostics["list_memories_error"].startswith("timeout")
+    assert response.recent_window.messages
+    assert all(not values for values in response.memories.values())
+    assert "diagnostics" not in response.model_dump()
 
 
 def test_get_context_degrades_when_optional_memory_list_fails(tmp_path: Path) -> None:
@@ -555,8 +557,9 @@ def test_get_context_degrades_when_optional_memory_list_fails(tmp_path: Path) ->
         )
     )
 
-    assert response.recent_messages
-    assert response.diagnostics["list_memories_error"] == "list memories unavailable"
+    assert response.recent_window.messages
+    assert response.memories["semantic"]
+    assert "diagnostics" not in response.model_dump()
     assert fake.recent_calls == 0
 
 
@@ -598,11 +601,23 @@ def test_get_context_uses_search_and_session_list_recall(tmp_path: Path) -> None
             "max_items": "300",
         }
     ]
-    assert "小畅、智搭、畅搭都是产品候选名" in response.context
-    assert "投票网站需要支持投票主题、选项、截止时间、统计票数和排行榜" in response.context
-    assert "agent-doc 已整理投票需求列表，agent-frontend 需要实现灵叽问卷" in response.context
-    assert "最近50" in response.context
-    assert response.diagnostics["search_memory_count"] == 1
-    assert response.diagnostics["listed_memory_count"] == 3
-    assert response.diagnostics["memory_retrieval_mode"] == "search_plus_session_list"
+    assert [item.content for item in response.memories["semantic"]] == [
+        "小畅、智搭、畅搭都是产品候选名"
+    ]
+    assert [item.content for item in response.memories["summary"]] == [
+        "投票网站需要支持投票主题、选项、截止时间、统计票数和排行榜"
+    ]
+    assert [item.content for item in response.memories["episodic"]] == [
+        "agent-doc 已整理投票需求列表，agent-frontend 需要实现灵叽问卷"
+    ]
+    semantic = response.memories["semantic"][0]
+    assert semantic.channel_id == channel_id
+    assert semantic.team_id == "team-1"
+    assert semantic.author_id == "user-1"
+    assert semantic.author == "user-1"
+    assert semantic.agent_id == "agent-2"
+    assert semantic.agent == "agent-2"
+    assert semantic.time == "2026-07-10T10:00:00+08:00"
+    assert semantic.time_source == "memory_created_at"
+    assert response.recent_window.messages
     assert fake.recent_calls == 0

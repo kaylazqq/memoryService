@@ -89,13 +89,6 @@ class SourceMessage(BaseModel):
     seq: int | None = None
 
 
-class CurrentMessage(BaseModel):
-    message_id: str | None = Field(default=None, exclude=True)
-    author: str
-    time: str | None = None
-    content: str
-
-
 class RetrievedMessage(BaseModel):
     message_id: str
     seq: int
@@ -132,16 +125,24 @@ class RecalledMessageSpan(BaseModel):
     estimated_tokens: int = 0
 
 
-class ContextResponse(BaseModel):
+class LongTermMemoryItem(BaseModel):
+    memory_id: str | None = None
+    content: str
     channel_id: str
     team_id: str | None = None
-    space_id: str
+    author_id: str | None = None
+    author: str | None = None
+    agent_id: str | None = None
+    agent: str | None = None
+    time: str | None = None
+    time_source: Literal["memory_created_at", "memory_updated_at", "unknown"] = "unknown"
+
+
+class ContextResponse(BaseModel):
+    schema_version: Literal["2"] = "2"
+    channel_id: str
+    team_id: str | None = None
     session_id: str
-    session_status: str = "ready"
-    context: str
-    memories: dict[str, list[str]]
-    recent_messages: list[SourceMessage]
-    current_message: CurrentMessage
-    recent_window: RecentWindow | None = None
+    memories: dict[str, list[LongTermMemoryItem]]
+    recent_window: RecentWindow
     recalled_message_spans: list[RecalledMessageSpan] = Field(default_factory=list)
-    diagnostics: dict[str, Any]

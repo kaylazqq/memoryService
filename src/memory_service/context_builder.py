@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from .models import CurrentMessage, SourceMessage
+from .models import LongTermMemoryItem, SourceMessage
 
 MEMORY_TYPES = ("semantic", "summary", "user_preference", "episodic")
 DEFAULT_MEMORY_LIMITS = {
@@ -15,73 +15,6 @@ DEFAULT_MEMORY_LIMITS = {
     "user_preference": 8,
     "episodic": 8,
 }
-
-
-def build_context(
-    *,
-    channel_id: str,
-    team_id: str | None,
-    session_id: str,
-    raw_messages: Mapping[str, Any],
-    raw_memories: Mapping[str, Any],
-    current_message: CurrentMessage,
-    recent_limit: int,
-) -> tuple[str, dict[str, list[str]], list[SourceMessage], dict[str, Any]]:
-    recent_messages = [
-        message.model_copy(update={"channel_id": channel_id, "team_id": team_id})
-        for message in normalize_messages(raw_messages)[-recent_limit:]
-    ]
-    memories = normalize_memories(raw_memories)
-
-    lines: list[str] = [
-        "# 会话上下文",
-        f"- channel_id: {channel_id}",
-        f"- session_id: {session_id}",
-        "",
-        "## 长期记忆",
-    ]
-
-    for memory_type in MEMORY_TYPES:
-        lines.append(f"### {memory_type}")
-        values = memories.get(memory_type, [])
-        if values:
-            lines.extend(f"- {item}" for item in values)
-        else:
-            lines.append("- 无")
-
-    lines.extend(["", f"## 最近{recent_limit}条源消息"])
-    if recent_messages:
-        for message in recent_messages:
-            lines.append(
-        "- "
-        f"[channel={message.channel_id or ''}] "
-        f"[team={message.team_id or ''}] "
-        f"[time={message.time}] "
-        f"[author={message.author}] "
-        f"[agent={message.agent or ''}] "
-        f"{message.content}"
-            )
-    else:
-        lines.append("- 无")
-
-    lines.extend(
-        [
-            "",
-            "## 当前用户指令",
-            (
-                f"[time={current_message.time or ''}] "
-                f"[author={current_message.author}] "
-                f"{current_message.content}"
-            ),
-        ]
-    )
-
-    diagnostics = {
-        "memory_count": sum(len(values) for values in memories.values()),
-        "recent_message_count": len(recent_messages),
-        "memory_types": list(MEMORY_TYPES),
-    }
-    return "\n".join(lines), memories, recent_messages, diagnostics
 
 
 def normalize_messages(payload: Mapping[str, Any]) -> list[SourceMessage]:
@@ -156,12 +89,64 @@ def normalize_memories(payload: Mapping[str, Any]) -> dict[str, list[str]]:
     return grouped
 
 
+def normalize_memory_items(
+    payload: Mapping[str, Any],
+    *,
+    channel_id: str,
+    team_id: str | None,
+    raw_messages: Mapping[str, Any],
+) -> dict[str, list[LongTermMemoryItem]]:
+    """Preserve AgentArts memory provenance without inventing unavailable fields."""
+    author_names, agent_names = _participant_names(raw_messages)
+    grouped: dict[str, list[LongTermMemoryItem]] = {
+        memory_type: [] for memory_type in MEMORY_TYPES
+    }
+    for raw in _memory_records(payload):
+        record = _normalize_memory_record(raw)
+        if record is None:
+            continue
+        memory_type = _memory_type(record)
+        if memory_type not in grouped:
+            continue
+        author_id = _optional_text(record.get("actor_id") or record.get("author_id"))
+        agent_id = _optional_text(
+            record.get("assistant_id") or record.get("agent_id")
+        )
+        created_at = _optional_text(record.get("created_at"))
+        updated_at = _optional_text(record.get("updated_at"))
+        if created_at:
+            memory_time = created_at
+            time_source = "memory_created_at"
+        elif updated_at:
+            memory_time = updated_at
+            time_source = "memory_updated_at"
+        else:
+            memory_time = None
+            time_source = "unknown"
+        grouped[memory_type].append(
+            LongTermMemoryItem(
+                memory_id=_optional_text(record.get("id") or record.get("memory_id")),
+                content=_memory_content(record),
+                channel_id=channel_id,
+                team_id=team_id,
+                author_id=author_id,
+                author=(author_names.get(author_id) if author_id else None) or author_id,
+                agent_id=agent_id,
+                agent=(agent_names.get(agent_id) if agent_id else None) or agent_id,
+                time=memory_time,
+                time_source=time_source,
+            )
+        )
+    return grouped
+
+
 def merge_memory_payloads(
     *,
     searched: Mapping[str, Any],
     listed: Mapping[str, Any],
     query: str,
     raw_messages: Mapping[str, Any],
+    relevance_messages: list[str] | None = None,
     per_type_limits: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Merge vector-search memories with session-listed memories.
@@ -174,10 +159,11 @@ def merge_memory_payloads(
 
     limits = dict(DEFAULT_MEMORY_LIMITS)
     limits.update(per_type_limits or {})
-    recent_messages = normalize_messages(raw_messages)
-    relevance_text = "\n".join(
-        [query, *[message.content for message in recent_messages[-50:]]]
-    )
+    if relevance_messages is None:
+        relevance_messages = [
+            message.content for message in normalize_messages(raw_messages)
+        ]
+    relevance_text = "\n".join([query, *relevance_messages])
     query_terms = _relevance_terms(relevance_text)
 
     candidates: list[dict[str, Any]] = []
@@ -384,3 +370,33 @@ def _message_meta(raw_meta: Any) -> Mapping[str, Any]:
         if isinstance(parsed, Mapping):
             return parsed
     return {}
+
+
+def _participant_names(
+    raw_messages: Mapping[str, Any],
+) -> tuple[dict[str, str], dict[str, str]]:
+    author_names: dict[str, str] = {}
+    agent_names: dict[str, str] = {}
+    for item in _extract_items(
+        raw_messages,
+        candidates=("messages", "items", "data", "results"),
+    ):
+        if not isinstance(item, Mapping):
+            continue
+        meta = _message_meta(item.get("meta"))
+        actor_id = _optional_text(item.get("actor_id") or meta.get("author_id"))
+        author_name = _optional_text(meta.get("author_name") or item.get("author"))
+        if actor_id and author_name:
+            author_names[actor_id] = author_name
+        assistant_id = _optional_text(
+            item.get("assistant_id") or meta.get("assistant_id")
+        )
+        agent_name = _optional_text(meta.get("agent_name") or item.get("agent"))
+        if assistant_id and agent_name:
+            agent_names[assistant_id] = agent_name
+    return author_names, agent_names
+
+
+def _optional_text(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return text or None

@@ -6,6 +6,10 @@ import re
 _ASCII_TERM_RE = re.compile(r"[a-z0-9][a-z0-9_./:@+-]{1,}", re.IGNORECASE)
 _CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
 _SPACE_RE = re.compile(r"\s+")
+_ROUTING_MENTION_RE = re.compile(
+    r"(?<![a-z0-9_.+-])@[a-z0-9][a-z0-9_.-]*",
+    re.IGNORECASE,
+)
 
 _STOP_TERMS = {
     "agent",
@@ -126,7 +130,7 @@ def search_term_weight(term: str) -> float:
 
 def extract_search_terms(text: str, *, max_terms: int = 64) -> list[str]:
     """Extract deterministic FTS terms without an embedding or language model."""
-    normalized = _SPACE_RE.sub(" ", (text or "").strip().lower())
+    normalized = _SPACE_RE.sub(" ", strip_routing_mentions(text).strip().lower())
     if not normalized:
         return []
 
@@ -170,6 +174,11 @@ def extract_search_terms(text: str, *, max_terms: int = 64) -> list[str]:
         index += 1
 
     return terms[: max(int(max_terms), 1)]
+
+
+def strip_routing_mentions(text: str) -> str:
+    """Remove IM @agent routing tokens before semantic memory retrieval."""
+    return _SPACE_RE.sub(" ", _ROUTING_MENTION_RE.sub(" ", text or "")).strip()
 
 
 def build_search_document(text: str) -> str:

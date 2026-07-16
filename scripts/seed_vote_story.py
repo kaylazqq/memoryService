@@ -108,7 +108,7 @@ def main() -> int:
     print(f"Wrote {latest_path}")
     print(f"Log page: {log_html}")
     print(f"Log URL: {BASE_URL}/logs")
-    print(contexts[-1]["context"][:2000])
+    print(json.dumps(contexts[-1], ensure_ascii=False, indent=2)[:4000])
     return 0
 
 
