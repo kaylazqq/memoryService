@@ -112,6 +112,7 @@ class CallLogger:
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="refresh" content="2">
   <title>memoryService 调用日志</title>
   <style>
     body {{ font-family: Arial, "Microsoft YaHei", sans-serif; margin: 24px; color: #1f2937; }}

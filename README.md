@@ -124,6 +124,39 @@ copy .env.example .env
 Invoke-RestMethod http://127.0.0.1:8096/health
 ```
 
+## Ubuntu 一键部署
+
+部署脚本会构建 wheel、安装独立 Python 虚拟环境、注册 systemd 服务并等待健康检查通过：
+
+```bash
+cd memoryService
+sudo bash deploy.sh
+```
+
+常用运维命令：
+
+```bash
+sudo bash deploy.sh status       # 服务状态和健康检查
+sudo bash deploy.sh logs         # 实时查看 systemd 服务日志
+sudo bash deploy.sh logs-json    # 实时查看结构化调用日志
+sudo bash deploy.sh restart      # 重启并等待健康检查
+```
+
+`cleanup.sh` 默认只卸载服务、应用和虚拟环境，保留运行配置、SQLite 记忆数据及日志，
+因此 `deploy_all.sh` 重新部署不会清空记忆。只有确认需要彻底删除时才执行：
+
+```bash
+sudo env PURGE_MEMORY_SERVICE_DATA=1 bash cleanup.sh
+```
+
+默认运行目录为 `/opt/ai/memory-service`，监听 `127.0.0.1:8096`。浏览器调用日志页面为
+`http://127.0.0.1:8096/logs`，页面每 2 秒自动刷新。云端建议保持回环监听，通过 SSH
+端口转发访问日志页，避免将包含 IM 上下文的日志直接暴露到公网。
+
+首次部署可在源码 `.env` 中填写 AgentArts 配置，或在执行部署前导出
+`HUAWEICLOUD_SDK_MEMORY_API_KEY`、`AGENTARTS_MEMORY_ENDPOINT` 和
+`AGENTARTS_MEMORY_SPACE_ID`。再次部署会保留运行目录中的现有配置。
+
 投票剧本构造用例：
 
 ```powershell
