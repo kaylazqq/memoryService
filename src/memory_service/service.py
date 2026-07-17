@@ -289,7 +289,7 @@ class MemoryDomainService:
             raw_messages=raw_messages,
             relevance_messages=[
                 message.content
-                for message in message_retrieval.recent_window.messages
+                for message in message_retrieval.recalled_messages
             ],
         )
         memories = normalize_memory_items(
@@ -322,7 +322,7 @@ class MemoryDomainService:
             session_id,
             sum(len(values) for values in memories.values()),
             message_retrieval.recent_window.message_count,
-            len(message_retrieval.recalled_message_spans),
+            len(message_retrieval.recalled_messages),
             diagnostics["long_term_status"],
             diagnostics["long_term_errors"],
             diagnostics.get("message_retrieval_elapsed_ms"),
@@ -376,7 +376,7 @@ class MemoryDomainService:
             session_id=session_id,
             memories=memories,
             recent_window=message_retrieval.recent_window,
-            recalled_message_spans=message_retrieval.recalled_message_spans,
+            recalled_messages=message_retrieval.recalled_messages,
         )
 
     def _load_context_sources(

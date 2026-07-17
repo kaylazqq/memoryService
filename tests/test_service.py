@@ -54,6 +54,7 @@ class FakeClient:
         return {
             "records": [
                 {
+                    "score": 0.9,
                     "record": {
                         "strategy_type": "semantic",
                         "content": "小畅、智搭、畅搭都是产品候选名",
@@ -441,11 +442,13 @@ def test_context_response_does_not_dump_message_ids(tmp_path: Path) -> None:
 
     payload = response.model_dump()
 
-    assert payload["schema_version"] == "2"
+    assert payload["schema_version"] == "3"
     assert "context" not in payload
     assert "recent_messages" not in payload
     assert "current_message" not in payload
     assert "diagnostics" not in payload
+    assert "recalled_message_spans" not in payload
+    assert "recalled_messages" in payload
     assert "vote-current" not in {
         item["message_id"] for item in payload["recent_window"]["messages"]
     }
@@ -485,7 +488,7 @@ def test_context_excludes_current_message_and_reports_provider_sources(tmp_path:
         )
     )
 
-    assert response.schema_version == "2"
+    assert response.schema_version == "3"
     assert response.recent_window.messages == []
     assert "diagnostics" not in response.model_dump()
 

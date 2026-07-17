@@ -67,6 +67,10 @@ def test_channel_fallback_returns_contiguous_window_and_historical_span(tmp_path
     assert "old-anchor" in recalled_ids
     assert "current" not in recalled_ids
     assert recalled_ids.isdisjoint({"recent-2", "recent-3", "recent-4"})
+    public_ids = [item.message_id for item in result.recalled_messages]
+    assert "old-anchor" in public_ids
+    assert len(public_ids) == len(set(public_ids))
+    assert set(public_ids) == recalled_ids
 
 
 def test_explicit_thread_scope_does_not_recall_other_thread(tmp_path: Path) -> None:
@@ -109,6 +113,7 @@ def test_empty_or_stopword_query_keeps_recent_window_without_recall(tmp_path: Pa
 
     assert [item.message_id for item in result.recent_window.messages] == ["history"]
     assert result.recalled_message_spans == []
+    assert result.recalled_messages == []
 
 
 def test_existing_database_messages_are_backfilled_into_fts(tmp_path: Path) -> None:

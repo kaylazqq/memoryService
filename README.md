@@ -47,7 +47,7 @@ sequenceDiagram
     end
     IR->>MS: POST /v1/context(新消息/用户指令)
     MS->>DB: 查找 session_id
-    MS->>DB: 检索 recent_window + recalled_message_spans
+    MS->>DB: 检索 recent_window + 内部 recalled spans
     MS->>AA: search_memories(query, session)
     MS-->>IR: 返回结构化记忆 JSON
 ```
@@ -104,7 +104,7 @@ sequenceDiagram
 }
 ```
 
-响应 `schema_version` 为 `2`，只返回 `memories`、`recent_window` 和 `recalled_message_spans` 等结构化记忆。长期记忆项包含 `channel_id`、`team_id`、`author`、`agent`、`time` 及相应 ID；不再返回 `context`、`recent_messages`、`current_message` 或 `diagnostics`。当前用户指令由 semantic-schedule 自己保留并与这些结构化记忆组装，避免把历史内容误当成当前指令。
+响应 `schema_version` 为 `3`，只返回 `memories`、`recent_window` 和消息数组 `recalled_messages` 等结构化记忆。召回评分、命中词、锚点和 span 合并原因仅保留在 memoryService 内部。长期记忆项包含 `channel_id`、`team_id`、`author`、`agent`、`time` 及相应 ID；不再返回 `context`、`recent_messages`、`current_message` 或 `diagnostics`。当前用户指令由 semantic-schedule 自己保留并与这些结构化记忆组装，避免把历史内容误当成当前指令。
 
 ## 本地启动
 

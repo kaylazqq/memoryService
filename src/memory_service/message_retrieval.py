@@ -27,6 +27,7 @@ class MessageRetrievalPolicy:
 class MessageRetrievalResult:
     recent_window: RecentWindow
     recalled_message_spans: list[RecalledMessageSpan]
+    recalled_messages: list[RetrievedMessage]
     diagnostics: dict[str, object]
 
 
@@ -182,6 +183,11 @@ def retrieve_message_context(
         recalled_tokens += span_tokens
 
     recent_messages = [_to_retrieved_message(row) for row in recent_rows]
+    recalled_messages = flatten_recalled_messages(
+        spans,
+        recent_message_ids=recent_ids,
+        current_message_id=current_message_id,
+    )
     recent_tokens = sum(estimate_tokens(row.content) for row in recent_rows)
     elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
     return MessageRetrievalResult(
@@ -194,6 +200,7 @@ def retrieve_message_context(
             truncated=recent_truncated,
         ),
         recalled_message_spans=spans,
+        recalled_messages=recalled_messages,
         diagnostics={
             "message_retrieval_mode": "recent_window_plus_keyword_spans",
             "message_retrieval_scope": scope_type,
@@ -206,6 +213,34 @@ def retrieve_message_context(
             "message_retrieval_error": retrieval_error,
         },
     )
+
+
+def flatten_recalled_messages(
+    spans: list[RecalledMessageSpan],
+    *,
+    recent_message_ids: set[str] | None = None,
+    current_message_id: str | None = None,
+) -> list[RetrievedMessage]:
+    """Project internal recall spans into the public message-only contract.
+
+    Span order is retrieval-priority order and message order inside a span is
+    chronological.  The public response intentionally omits scores, matched
+    terms, anchors, and selection reasons because those are retrieval-engine
+    implementation details.
+    """
+
+    excluded = set(recent_message_ids or set())
+    if current_message_id:
+        excluded.add(current_message_id)
+    selected: list[RetrievedMessage] = []
+    seen = set(excluded)
+    for span in spans:
+        for message in sorted(span.messages, key=lambda item: item.seq):
+            if message.message_id in seen:
+                continue
+            seen.add(message.message_id)
+            selected.append(message)
+    return selected
 
 
 def _take_newest_with_budget(

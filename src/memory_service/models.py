@@ -139,10 +139,10 @@ class LongTermMemoryItem(BaseModel):
 
 
 class ContextResponse(BaseModel):
-    schema_version: Literal["2"] = "2"
+    schema_version: Literal["3"] = "3"
     channel_id: str
     team_id: str | None = None
     session_id: str
     memories: dict[str, list[LongTermMemoryItem]]
     recent_window: RecentWindow
-    recalled_message_spans: list[RecalledMessageSpan] = Field(default_factory=list)
+    recalled_messages: list[RetrievedMessage] = Field(default_factory=list)

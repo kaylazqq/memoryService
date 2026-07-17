@@ -3,18 +3,34 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from .message_search import estimate_tokens
 from .models import LongTermMemoryItem, SourceMessage
 
 MEMORY_TYPES = ("semantic", "summary", "user_preference", "episodic")
 DEFAULT_MEMORY_LIMITS = {
-    "semantic": 8,
-    "summary": 8,
-    "user_preference": 8,
-    "episodic": 8,
+    "semantic": 3,
+    "summary": 2,
+    "user_preference": 2,
+    "episodic": 2,
 }
+DEFAULT_TOTAL_MEMORY_LIMIT = 8
+DEFAULT_MEMORY_TOKEN_BUDGET = 2200
+NEAR_DUPLICATE_THRESHOLD = 0.86
+
+
+@dataclass(frozen=True)
+class _MemoryCandidate:
+    record: dict[str, Any]
+    source: str
+    index: int
+    source_score: float | None
+    query_score: float
+    support_score: float
+    final_score: float
 
 
 def normalize_messages(payload: Mapping[str, Any]) -> list[SourceMessage]:
@@ -148,6 +164,8 @@ def merge_memory_payloads(
     raw_messages: Mapping[str, Any],
     relevance_messages: list[str] | None = None,
     per_type_limits: Mapping[str, int] | None = None,
+    total_limit: int = DEFAULT_TOTAL_MEMORY_LIMIT,
+    token_budget: int = DEFAULT_MEMORY_TOKEN_BUDGET,
 ) -> dict[str, Any]:
     """Merge vector-search memories with session-listed memories.
 
@@ -160,58 +178,98 @@ def merge_memory_payloads(
     limits = dict(DEFAULT_MEMORY_LIMITS)
     limits.update(per_type_limits or {})
     if relevance_messages is None:
-        relevance_messages = [
-            message.content for message in normalize_messages(raw_messages)
-        ]
-    relevance_text = "\n".join([query, *relevance_messages])
-    query_terms = _relevance_terms(relevance_text)
+        relevance_messages = [message.content for message in normalize_messages(raw_messages)]
+    query_terms = _relevance_terms(query)
+    support_terms = _support_relevance_terms(relevance_messages, query_terms)
 
-    candidates: list[dict[str, Any]] = []
-    for index, item in enumerate(_memory_records(searched)):
-        record = _normalize_memory_record(item)
-        if record:
-            candidates.append(
-                {
-                    "record": record,
-                    "score": 10_000 + _memory_relevance(record, query_terms) + _search_score(item),
-                    "source": "search",
-                    "index": index,
-                }
+    candidates: list[_MemoryCandidate] = []
+    rejected_search_count = 0
+    rejected_list_count = 0
+    for index, (record, envelope) in enumerate(_memory_entries(searched)):
+        query_score = _memory_relevance(record, query_terms)
+        support_score = _memory_relevance(record, support_terms)
+        source_score = _search_score(envelope)
+        source_confidence = _normalize_source_score(source_score)
+        if query_score <= 0 and support_score <= 0 and source_confidence < 0.5:
+            rejected_search_count += 1
+            continue
+        candidates.append(
+            _MemoryCandidate(
+                record=record,
+                source="search",
+                index=index,
+                source_score=source_score,
+                query_score=query_score,
+                support_score=support_score,
+                final_score=(
+                    query_score
+                    + 0.35 * support_score
+                    + 2.0 * source_confidence
+                    + 0.25
+                ),
             )
-    for index, item in enumerate(_memory_records(listed)):
-        record = _normalize_memory_record(item)
-        if record:
-            candidates.append(
-                {
-                    "record": record,
-                    "score": _memory_relevance(record, query_terms),
-                    "source": "list",
-                    "index": index,
-                }
+        )
+    for index, (record, _envelope) in enumerate(_memory_entries(listed)):
+        query_score = _memory_relevance(record, query_terms)
+        support_score = _memory_relevance(record, support_terms)
+        # Session listing is recall-oriented and may contain every memory ever
+        # extracted for the channel.  Recalled-message terms are useful for
+        # ranking a lexically relevant item, but must not admit an item on
+        # their own: a neighbouring recalled message can mention a generic
+        # word such as "user" and otherwise pull preferences from an unrelated
+        # topic into the current prompt.
+        if query_score <= 0:
+            rejected_list_count += 1
+            continue
+        candidates.append(
+            _MemoryCandidate(
+                record=record,
+                source="list",
+                index=index,
+                source_score=None,
+                query_score=query_score,
+                support_score=support_score,
+                final_score=query_score + 0.35 * support_score,
             )
+        )
 
-    deduped: dict[str, dict[str, Any]] = {}
+    deduped: dict[str, _MemoryCandidate] = {}
     for candidate in candidates:
-        record = candidate["record"]
+        record = candidate.record
         key = _memory_key(record)
         existing = deduped.get(key)
-        if existing is None or float(candidate["score"]) > float(existing["score"]):
+        if existing is None or candidate.final_score > existing.final_score:
             deduped[key] = candidate
 
     grouped: dict[str, list[dict[str, Any]]] = {memory_type: [] for memory_type in MEMORY_TYPES}
+    selected_candidates: list[_MemoryCandidate] = []
+    selected_tokens = 0
+    near_duplicate_count = 0
     for candidate in sorted(
         deduped.values(),
-        key=lambda item: (-float(item["score"]), int(item["index"])),
+        key=lambda item: (-item.final_score, item.index),
     ):
-        record = candidate["record"]
+        record = candidate.record
         memory_type = _memory_type(record)
         if memory_type not in grouped:
             continue
-        if candidate["source"] != "search" and float(candidate["score"]) <= 0:
-            continue
         if len(grouped[memory_type]) >= limits.get(memory_type, 8):
             continue
+        if len(selected_candidates) >= max(total_limit, 1):
+            break
+        if any(
+            _memory_type(existing.record) == memory_type
+            and _memory_similarity(existing.record, record) >= NEAR_DUPLICATE_THRESHOLD
+            for existing in selected_candidates
+        ):
+            near_duplicate_count += 1
+            continue
+        content_tokens = estimate_tokens(_memory_content(record))
+        if selected_candidates and selected_tokens + content_tokens > max(token_budget, 1):
+            continue
         grouped[memory_type].append(record)
+        selected_candidates.append(candidate)
+        selected_tokens += content_tokens
 
     merged_records = [
         {"record": record}
@@ -225,7 +283,11 @@ def merge_memory_payloads(
         "search_memory_count": len(_memory_records(searched)),
         "listed_memory_count": len(_memory_records(listed)),
         "merged_memory_count": len(merged_records),
-        "memory_retrieval_mode": "search_plus_session_list",
+        "rejected_search_memory_count": rejected_search_count,
+        "rejected_list_memory_count": rejected_list_count,
+        "near_duplicate_memory_count": near_duplicate_count,
+        "selected_memory_tokens": selected_tokens,
+        "memory_retrieval_mode": "ranked_search_plus_filtered_session_list",
     }
     return {
         "records": merged_records,
@@ -250,6 +312,26 @@ def _memory_records(payload: Mapping[str, Any]) -> list[Any]:
         records = payload.get(key)
         if isinstance(records, list):
             return _unwrap_memory_records(records)
+    return []
+
+
+def _memory_entries(
+    payload: Mapping[str, Any],
+) -> list[tuple[dict[str, Any], Mapping[str, Any]]]:
+    """Return normalized records while retaining search-envelope metadata."""
+
+    for key in ("records", "results", "items", "data", "memories"):
+        raw_items = payload.get(key)
+        if not isinstance(raw_items, list):
+            continue
+        entries: list[tuple[dict[str, Any], Mapping[str, Any]]] = []
+        for item in raw_items:
+            record = _normalize_memory_record(item)
+            if record is None:
+                continue
+            envelope = item if isinstance(item, Mapping) else record
+            entries.append((record, envelope))
+        return entries
     return []
 
 
@@ -303,8 +385,20 @@ def _memory_content(record: Mapping[str, Any]) -> str:
 def _search_score(item: Any) -> float:
     if isinstance(item, Mapping):
         value = item.get("score")
+        if value is None:
+            value = item.get("similarity") or item.get("relevance_score")
         if isinstance(value, (int, float)):
             return float(value)
+    return 0.0
+
+
+def _normalize_source_score(score: float | None) -> float:
+    if score is None:
+        return 0.0
+    if 0.0 <= score <= 1.0:
+        return score
+    if score > 1.0:
+        return min(score / 100.0, 1.0)
     return 0.0
 
 
@@ -319,6 +413,33 @@ def _memory_relevance(record: Mapping[str, Any], query_terms: set[str]) -> float
         return 0.0
     length_penalty = min(len(content) / 2000, 1.0)
     return hits - length_penalty
+
+
+def _support_relevance_terms(
+    messages: list[str],
+    query_terms: set[str],
+) -> set[str]:
+    """Expand only from recalled messages that overlap the current query."""
+
+    if not query_terms:
+        return set()
+    support: set[str] = set()
+    for message in messages:
+        terms = _relevance_terms(message)
+        if terms & query_terms:
+            support.update(terms)
+    return support
+
+
+def _memory_similarity(left: Mapping[str, Any], right: Mapping[str, Any]) -> float:
+    left_terms = _relevance_terms(_memory_content(left))
+    right_terms = _relevance_terms(_memory_content(right))
+    if not left_terms or not right_terms:
+        return 0.0
+    intersection = len(left_terms & right_terms)
+    jaccard = intersection / len(left_terms | right_terms)
+    containment = intersection / min(len(left_terms), len(right_terms))
+    return max(jaccard, containment)
 
 
 def _relevance_terms(text: str) -> set[str]:
@@ -346,6 +467,27 @@ def _relevance_terms(text: str) -> set[str]:
         "进行",
         "输出",
     }
+    stop_terms.update(
+        {
+            "the",
+            "and",
+            "user",
+            "please",
+            "current",
+            "memory",
+            "reply",
+            "exactly",
+            "\u8bf7",
+            "\u6839\u636e",
+            "\u5f53\u524d",
+            "\u8bb0\u5fc6",
+            "\u603b\u7ed3",
+            "\u56de\u590d",
+            "\u539f\u6837",
+            "\u7b2c\u4e00",
+            "\u4e00\u884c",
+        }
+    )
     return {term for term in terms if term not in stop_terms}
 
 
