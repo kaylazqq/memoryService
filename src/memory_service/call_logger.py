@@ -112,7 +112,6 @@ class CallLogger:
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="refresh" content="2">
   <title>memoryService 调用日志</title>
   <style>
     body {{ font-family: Arial, "Microsoft YaHei", sans-serif; margin: 24px; color: #1f2937; }}
@@ -140,6 +139,7 @@ class CallLogger:
   </style>
 </head>
 <body>
+  <button type="button" onclick="window.location.reload()">刷新日志</button>
   <h1>memoryService 调用日志</h1>
   <div class="meta">共 {len(events)} 条调用记录，文件：{html.escape(str(self._html_path))}</div>
   {stats}

@@ -143,7 +143,10 @@ def logs() -> FileResponse:
             request={},
             response={"message": "log page initialized"},
         )
-        call_logger.render_now()
+    # The browser page is intentionally not self-refreshing. Re-render on
+    # each explicit GET so a user clicking Refresh receives the latest JSONL
+    # records without a background polling loop.
+    call_logger.render_now()
     return FileResponse(
         path,
         media_type="text/html",

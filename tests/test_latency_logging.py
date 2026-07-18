@@ -75,7 +75,8 @@ def test_log_page_renders_latency_stats(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert "latency_ms" in log_text
-    assert '<meta http-equiv="refresh" content="2">' in html
+    assert '<meta http-equiv="refresh" content="2">' not in html
+    assert 'onclick="window.location.reload()"' in html
     assert "P95 ms" in html
     assert "GET /health" in html
     assert "search_memories" in html

@@ -150,7 +150,7 @@ sudo env PURGE_MEMORY_SERVICE_DATA=1 bash cleanup.sh
 ```
 
 默认运行目录为 `/opt/ai/memory-service`，监听 `127.0.0.1:8096`。浏览器调用日志页面为
-`http://127.0.0.1:8096/logs`，页面每 2 秒自动刷新。云端建议保持回环监听，通过 SSH
+`http://127.0.0.1:8096/logs`，页面不会自动刷新；点击页面上的“Refresh logs”按钮后才重新加载。云端建议保持回环监听，通过 SSH
 端口转发访问日志页，避免将包含 IM 上下文的日志直接暴露到公网。
 
 首次部署可在源码 `.env` 中填写 AgentArts 配置，或在执行部署前导出
